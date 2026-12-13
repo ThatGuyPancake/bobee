@@ -1,5 +1,28 @@
 import { it, expect } from 'vitest';
-import { easterSunday, outfitFor } from '../renderer/outfits.js';
+import { createOutfitLayer, easterSunday, outfitFor } from '../renderer/outfits.js';
+import { readFileSync } from 'node:fs';
+
+it('uses the reclining scarf and reverses the summer and Halloween turns when stowing', () => {
+  const props = JSON.parse(readFileSync('assets/props/props.json'));
+  const anchors = JSON.parse(readFileSync('assets/bobee/anchors.json'));
+  const images = Object.fromEntries(Object.keys(props).map(name => [name, { name, width: 96, height: 96 }]));
+  const layer = createOutfitLayer({ props, anchors, images });
+  function worn(animation, frame) {
+    const names = [];
+    layer.draw({ drawImage: image => names.push(image.name) }, { animation, frame, dx: 0, dy: 0, scale: 1 });
+    return names;
+  }
+  layer.set({ neck: 'scarf' });
+  for (const pose of ['sleep', 'sleep-peek', 'sleep-pet']) expect(worn(pose, 0)).toEqual(['scarf-pillow']);
+  for (const [slot, front, back] of [['face','sunglasses','summer-back'], ['hat','pumpkin-hat','pumpkin-back']]) {
+    layer.set({ [slot]: front });
+    for (let frame = 0; frame < 24; frame++) {
+      const expected = [frame >= 3 && frame <= 12 ? back : front];
+      expect(worn('delivery-reach', frame)).toEqual(expected);
+      expect(worn('delivery-away', 23 - frame)).toEqual(expected);
+    }
+  }
+});
 const d = (y,m,day) => new Date(y,m-1,day,12);
 it.each([[2025,4,20],[2026,4,5],[2027,3,28],[2028,4,16],[2029,4,1],[2030,4,21]])('Easter %i', (y,m,day) => {
   expect(easterSunday(y)).toEqual(new Date(y,m-1,day));

@@ -3,7 +3,8 @@ export const VIEW_MS = 20000;
 export const STOW_MS = 950;
 
 // The durable receiver owns the ID. This controller only owns its visible phases.
-export function createDelivery({ done, announce, changed = () => {}, random = Math.random, reduced = () => false }) {
+export function createDelivery({ done, announce, changed = () => {}, random = Math.random, reduced = () => false,
+  revealMs = REVEAL_MS, stowMs = STOW_MS }) {
   let id = null, phase = 'idle', revealTimer = null, viewTimer = null, stowTimer = null;
   const setPhase = next => { phase = next; changed(next); };
   function dismiss() {
@@ -13,7 +14,7 @@ export function createDelivery({ done, announce, changed = () => {}, random = Ma
     const completedId = id;
     const finish = () => { stowTimer = null; done(completedId); }; // Main persists before queue advance.
     if (reduced()) finish();
-    else stowTimer = setTimeout(finish, STOW_MS);
+    else stowTimer = setTimeout(finish, stowMs);
     return true;
   }
   function showing() {
@@ -32,7 +33,7 @@ export function createDelivery({ done, announce, changed = () => {}, random = Ma
       if (!id || phase !== 'waiting') return false;
       setPhase('revealing');
       if (reduced()) showing();
-      else revealTimer = setTimeout(showing, REVEAL_MS);
+      else revealTimer = setTimeout(showing, revealMs);
       return true;
     },
     dismiss,

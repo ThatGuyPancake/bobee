@@ -1,6 +1,6 @@
 {
   "name": "bobee",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "",
   "main": "main.js",
   "scripts": {
@@ -40,6 +40,9 @@
       "messages.json",
       "preload-jar.js",
       "preload-settings.js"
+    ],
+    "extraResources": [
+      { "from": "build/bobee-head.ico", "to": "bobee-head.ico" }
     ],
     "asarUnpack": [
       "node_modules/uiohook-napi/**/*.node"

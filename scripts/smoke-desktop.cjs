@@ -11,10 +11,10 @@ let state = { happiness: 60, outfits: false, paused: true, activeMinutes: 0, res
 fs.writeFileSync(path.join(temp, 'preload.cjs'), `const {contextBridge,ipcRenderer}=require('electron');
 const listen=(c,f)=>ipcRenderer.on(c,(_,p)=>f(p));
 contextBridge.exposeInMainWorld('bobee', {
- getConfig:()=>Promise.resolve({debugDate:'2026-11-02T23:00:00'}),getState:()=>ipcRenderer.invoke('smoke-state'),getBounds:()=>Promise.resolve({x:0,y:0,width:200,height:270,minX:0,maxX:0}),patchState:p=>ipcRenderer.send('smoke-patch',p),
+ getConfig:()=>Promise.resolve({newLook:true,debugDate:'2026-11-02T23:00:00'}),getState:()=>ipcRenderer.invoke('smoke-state'),getBounds:()=>Promise.resolve({x:0,y:0,width:200,height:270,minX:0,maxX:0}),patchState:p=>ipcRenderer.send('smoke-patch',p),
  setHeight:h=>ipcRenderer.send('smoke-height',h),ready:()=>ipcRenderer.send('smoke-ready'),drawingDone:id=>ipcRenderer.send('smoke-done',id),
- onDrawing:f=>listen('drawing',f),onCommand:f=>listen('command',f),onJar:f=>listen('jar',f),onTreatEaten:f=>listen('treat-eaten',f),onKeyPulse:f=>listen('key-pulse',f),onIdle:f=>listen('idle',f),onBounds:f=>listen('bounds',f),
- reportVisible:()=>{},moveBy:()=>{},moveTo:()=>{},dropToFloor:()=>{},setClickThrough:on=>ipcRenderer.send('smoke-through',on),snackStart:()=>{},snackEat:()=>{}
+ onDrawing:f=>listen('drawing',f),onCommand:f=>listen('command',f),onJar:f=>listen('jar',f),onTreatEaten:f=>listen('treat-eaten',f),onKeyPulse:f=>listen('key-pulse',f),onIdle:f=>listen('idle',f),onSpriteOffset:f=>listen('sprite-offset',f),onBounds:f=>listen('bounds',f),
+ reportVisible:()=>{},moveBy:()=>{},dragAtCursor:()=>{},dropToFloor:()=>{},setClickThrough:on=>ipcRenderer.send('smoke-through',on),snackStart:()=>{},snackEat:()=>{}
 });`);
 app.whenReady().then(async () => {
   let win, r; const errors = [], heights = [], through = [];
@@ -57,6 +57,10 @@ app.whenReady().then(async () => {
     await reveal(); await wait(400);
     assert.equal(heights.at(-1), 230, 'delayed bubble hide must preserve smaller board height');
     assert.equal(await js("document.querySelector('#board canvas').getBoundingClientRect().width"), 96);
+    await until("!document.getElementById('postcard').hidden");
+    assert.deepEqual(await js("Array.from(document.getElementById('postcard').getContext('2d').getImageData(86,22,1,1).data)"),
+      await js("Array.from(document.querySelector('#board canvas').getContext('2d').getImageData(32,32,1,1).data)"),
+      'the postcard in the paw shows the received drawing');
     assert.equal(await js("document.getElementById('board').getBoundingClientRect().top >= 0"), true);
     fs.writeFileSync(path.join(temp, 'board.png'), (await win.webContents.capturePage()).toPNG());
     // Change the current preference while a drawing overrides saved Pause/quiet/off.
@@ -77,6 +81,25 @@ app.whenReady().then(async () => {
     assert.equal(await js("document.getElementById('board').hidden"), true);
     assert.equal(await js("document.getElementById('sprite-wrap').classList.contains('away') || document.getElementById('sprite-wrap').classList.contains('home-away')"), false);
     assert.equal(inbox.next(), null); assert.equal(state.paused, false); assert.equal(state.activeMinutes, 60);
+    await until("window.__bobee.state() === 'welcome'");
+    await wait(1200);
+    await js(`(()=>{
+      const c=document.querySelector('#bobee'),r=document.querySelector('#sprite-wrap').getBoundingClientRect();
+      const fire=(type,x)=>c.dispatchEvent(new MouseEvent(type,{button:0,clientX:r.left+x,clientY:r.top+45,screenX:x,bubbles:true}));
+      fire('mousedown',48); fire('mousemove',72); fire('mouseup',72);
+    })()`);
+    await wait(250);
+    assert.ok(!state.seenNewLook);
+    await until("document.querySelector('#sprite-wrap').classList.contains('welcome')");
+    await js(`(()=>{
+      const c=document.querySelector('#bobee'),r=document.querySelector('#sprite-wrap').getBoundingClientRect();
+      for(const type of ['mousedown','mouseup']) c.dispatchEvent(new MouseEvent(type,{button:0,clientX:r.left+48,clientY:r.top+45,bubbles:true}));
+    })()`);
+    await until("document.querySelector('#bubble').textContent.includes('new look')");
+    await wait(600);
+    assert.equal(state.seenNewLook,true);
+    assert.equal(await js("document.querySelectorAll('.welcome-star').length"),12);
+    fs.writeFileSync(path.join(temp,'welcome.png'), (await win.webContents.capturePage()).toPNG());
     state = { ...state, activeMinutes: 0, restMode: 'home' }; win.webContents.send('command', 'preferences');
     await until("document.getElementById('sprite-wrap').classList.contains('home-away')");
     assert.equal(await js("document.getElementById('sprite-wrap').classList.contains('home-away')"), true);
@@ -94,6 +117,17 @@ app.whenReady().then(async () => {
     await js("document.querySelector('#board button').click()");
     await until("document.getElementById('sprite-wrap').classList.contains('away') && document.getElementById('board').hidden");
     assert.equal(state.paused, true, 'presentation must preserve the currently selected Pause');
+    state = { ...state, paused: false, restMode: 'sleep' };
+    win.webContents.send('command', 'preferences');
+    win.webContents.send('command', 'resume');
+    await wait(2600);
+    assert.equal(await js("document.getElementById('bobee').getBoundingClientRect().right - 4"), 200, 'pillow touches the right edge');
+    fs.writeFileSync(path.join(temp, 'pillow.png'), (await win.webContents.capturePage()).toPNG());
+    state = { ...state, activeMinutes:60, quietHours:false };
+    await win.loadURL('bobee://app/renderer/index.html');
+    await until("!!window.__bobee");
+    await wait(500);
+    assert.notEqual(await js("window.__bobee.state()"),'welcome');
     assert.equal(errors.length, 0, errors.join('\n'));
     console.log('Desktop smoke passed: invitation/click/reveal, smaller board, queued invitations, Pause/off/night overrides, current preference restoration, click-through and lock replay.');
     app.exit(0);

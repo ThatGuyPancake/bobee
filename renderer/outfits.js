@@ -1,3 +1,5 @@
+import { PILLOW_POSES } from './sprite.js';
+
 // All calendar dates use the PC's local clock. Ranges include both endpoints.
 export function easterSunday(year) {
   const a=year%19, b=Math.floor(year/100), c=year%100;
@@ -40,7 +42,28 @@ export function outfitFor(date) {
   return out;
 }
 
-const HIDE_FACE = new Set(['sleep', 'sleep-pet', 'sleep-peek', 'yawn']);
+const HIDE_FACE = new Set([...PILLOW_POSES, 'yawn']);
+const BACK_VIEW = { sunglasses: 'summer-back', 'pumpkin-hat': 'pumpkin-back' };
+const SLEEP_TILT = [-32,-32,-39,-44,-41,-35];
+const PEEK_TILT = [-32,-22,-9,-9,-9,-9,-22,-32];
+
+// Keep the raised mug in front of the scarf and the Halloween mask.
+function clipMug(ctx, frame, dx, dy, scale) {
+  const x = frame === 2 ? 56 : 57;
+  const y = frame === 2 ? 40 : 36;
+  ctx.beginPath();
+  ctx.rect(dx, dy, 96 * scale, 96 * scale);
+  ctx.rect(dx + x * scale, dy + y * scale, 10 * scale, 10 * scale);
+  ctx.rect(dx + (x + 10) * scale, dy + (y + 2) * scale, 4 * scale, 5 * scale);
+  ctx.clip('evenodd');
+}
+
+function pieceFor(name, animation, frame) {
+  if (name === 'scarf' && PILLOW_POSES.has(animation)) return 'scarf-pillow';
+  const step = animation === 'delivery-reach' ? frame : animation === 'delivery-away' ? 23 - frame : 0;
+  return step >= 3 && step <= 12 ? BACK_VIEW[name] ?? name : name;
+}
+
 export function createOutfitLayer({ anchors, props, images }) {
   let outfit = null, blushing = false;
   return {
@@ -52,17 +75,45 @@ export function createOutfitLayer({ anchors, props, images }) {
       const [ax, ay] = anchor;
       if (blushing && animation === 'idle') {
         ctx.fillStyle = 'rgb(214, 120, 110)';
-        // Master's cheek marks at x=31/61, y=47, relative to head [48,15].
-        for (const ox of [-17, 13]) ctx.fillRect(dx + (ax + ox) * scale, dy + (ay + 32) * scale, 4 * scale, 2 * scale);
+        // Cheeks sit just below the eyes in the redesigned idle pose.
+        for (const ox of [-2, 12]) ctx.fillRect(dx + (ax + ox) * scale, dy + (ay + 17) * scale, 2 * scale, 1 * scale);
       }
       for (const slot of ['neck', 'hat', 'face']) {
         if (slot === 'face' && HIDE_FACE.has(animation)) continue;
-        const name = outfit?.[slot], prop = props[name], image = images[name];
+        const base = outfit?.[slot];
+        if (!base) continue;
+        const variant = pieceFor(base, animation, frame);
+        const name = images[variant] && props[variant] ? variant : base;
+        const prop = props[name], image = images[name];
         if (!prop || !image || prop.slot !== slot || !Array.isArray(prop.pivot)) continue;
         const [px, py] = prop.pivot;
         if (![px, py].every(Number.isFinite)) continue;
-        ctx.drawImage(image, dx + (ax - px) * scale, dy + (ay - py) * scale,
+        // The scarf follows the shoulders while Bobee tips his head back.
+        let x = ax, y = ay, angle = 0;
+        if (name === 'scarf-pillow') {
+          x = 30 + Math.round((ax - 30) / 3);
+        } else if (name === 'scarf' && animation === 'yawn') {
+          x = 53 + Math.round((ax - 53) / 3);
+        } else if (slot === 'hat' && PILLOW_POSES.has(animation)) {
+          angle = (animation === 'sleep-peek' ? PEEK_TILT : SLEEP_TILT)[frame];
+          x -= Math.round(Math.abs(angle) / 9);
+          y += 2;
+        } else if (slot === 'hat' && animation === 'yawn') {
+          angle = (ax - 53) * 2;
+        }
+        const sipping = animation === 'sip' && frame >= 2 && frame <= 4;
+        if (sipping || angle) ctx.save();
+        if (sipping) clipMug(ctx, frame, dx, dy, scale);
+        let left = dx + x * scale, top = dy + y * scale;
+        if (angle) {
+          ctx.translate(left, top);
+          ctx.rotate(angle * Math.PI / 180);
+          ctx.imageSmoothingEnabled = true;
+          left = top = 0;
+        }
+        ctx.drawImage(image, left - px * scale, top - py * scale,
           (image.naturalWidth || image.width) * scale, (image.naturalHeight || image.height) * scale);
+        if (sipping || angle) ctx.restore();
       }
 
     },

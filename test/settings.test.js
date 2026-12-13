@@ -2,8 +2,26 @@ import { it, expect } from 'vitest';
 import { createRequire } from 'node:module';
 import { makePlan } from '../renderer/visits.js';
 import { createBrain } from '../renderer/brain.js';
+import { pillowOffset } from '../renderer/sprite.js';
 const require = createRequire(import.meta.url);
 const { normalizeState } = require('../lib/store');
+it.each([[-1050, -1200, 'right'], [-450, -300, 'left']])('walks from %i to the nearer side and sleeps facing inward', (drop, edge, facing) => {
+  const b = createBrain({ minX: -1200, maxX: -300, roamInset: 96, yawnMs: 1200, peekMs: 2000 });
+  b.setPreferences({ activeMinutes: 0, restMode: 'sleep' });
+  b.setPhase('night');
+  b.pointerDown(0, 0); b.pointerMove(10, 0); b.pointerUp(); b.setX(drop);
+  const steps = Array.from({ length: 100 }, () => b.tick(100));
+  expect(steps[0].animation).toBe('walk');
+  expect(steps.find(o => o.animation === 'yawn').x).toBe(edge);
+  expect(steps.at(-1)).toMatchObject({ animation: 'sleep', x: edge, facing });
+  b.moment('sleep-pet', 500);
+  expect(b.tick(100)).toMatchObject({ animation: 'sleep-pet', x: edge, facing });
+  b.setBounds(-1500, -200);
+  b.setX(edge);
+  expect(b.tick(1000).x).toBe(facing === 'left' ? -200 : -1500);
+  const left = 52 + pillowOffset(200, facing);
+  expect(facing === 'left' ? left + 92 : left + 4).toBe(facing === 'left' ? 200 : 0);
+});
 it('preserves validated settings across days and rejects invalid settings', () => {
   const s = normalizeState({ activeMinutes: 30, restMode: 'home', paused: true, displayId: 2, breakMinutes: 50, quietHours: true }, new Date());
   expect(s).toMatchObject({ activeMinutes: 30, restMode: 'home', paused: true, displayId: 2, breakMinutes: 50, quietHours: true });
@@ -38,7 +56,9 @@ it('applies a changed home preference to a bear already sleeping at work', () =>
   const b = createBrain({ minX: 0, maxX: 100 });
   b.setPreferences({ activeMinutes: 0, restMode: 'sleep' });
   b.pointerDown(0, 0); b.pointerMove(10, 0); b.pointerUp(); b.setX(40);
-  expect(b.tick(100).state).toBe('sleep');
+  expect(b.tick(100).state).toBe('homing');
+  for (let i = 0; i < 50; i++) b.tick(100);
+  expect(b.tick(100)).toMatchObject({ state: 'sleep', x: 0, facing: 'right' });
   b.setPreferences({ restMode: 'home' });
   let out; for (let i = 0; i < 100; i++) out = b.tick(100);
   expect(out).toMatchObject({ state: 'home', visible: false });

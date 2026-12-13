@@ -1,10 +1,74 @@
+import { strengthenOutline, softenEyes } from './outline.js';
+
 export const FRAME = 64;
 // Canvas size in px. Frames are square and drawn at the largest whole
 // scale that fits: 96px art at 1x, 64px placeholders at 1x.
 export const CANVAS = 96;
+export const PILLOW_POSES = new Set(['sleep', 'sleep-peek', 'sleep-pet']);
+
+// The pillow starts four pixels inside the frame. The native window itself
+// stays on the monitor while the sprite moves into its transparent margins.
+export function pillowOffset(width, facing) {
+  const edge = (width - CANVAS) / 2 + 4;
+  return facing === 'left' ? edge : -edge;
+}
+
+// Prepare once at load time, never in the animation loop.
+function prepareStrip(img, name) {
+  const sheet = document.createElement('canvas');
+  sheet.width = img.naturalWidth;
+  sheet.height = img.naturalHeight;
+  const ctx = sheet.getContext('2d');
+  ctx.drawImage(img, 0, 0);
+  const pixels = ctx.getImageData(0, 0, sheet.width, sheet.height);
+  strengthenOutline(pixels);
+  softenEyes(pixels, name);
+  ctx.putImageData(pixels, 0, 0);
+  if (!PILLOW_POSES.has(name) && name !== 'yawn') return { img: sheet };
+  // Pre-flip each five-pixel-wide blue Z so the canvas mirror restores it.
+  const { data } = pixels;
+  const mirrored = document.createElement('canvas');
+  mirrored.width = sheet.width;
+  mirrored.height = sheet.height;
+  const reverse = mirrored.getContext('2d');
+  reverse.drawImage(sheet, 0, 0);
+  const blue = i => data[i] === 93 && data[i + 1] === 115 && data[i + 2] === 142 && data[i + 3] === 255;
+  for (let y = 0; y < sheet.height - 5; y++) {
+    for (let x = 0; x <= sheet.width - 5; x++) {
+      const start = (y * sheet.width + x) * 4;
+      if (!blue(start) || !blue(start + 16) || !blue(start + 5 * sheet.width * 4)) continue;
+      reverse.clearRect(x, y, 5, 6);
+      reverse.save();
+      reverse.translate(x + 5, y);
+      reverse.scale(-1, 1);
+      reverse.drawImage(sheet, x, y, 5, 6, 0, 0, 5, 6);
+      reverse.restore();
+      x += 4;
+    }
+  }
+  return { img: sheet, mirrored };
+}
 
 export const NAMES = ['idle', 'walk', 'sleep', 'drag', 'happy', 'wave', 'sip', 'yawn', 'pet', 'sleep-pet', 'sleep-peek', 'munch', 'mopey', 'grumpy', 'delivery-reach', 'delivery-hold', 'delivery-away'];
-export const DEFAULT_FPS = { idle: 4, walk: 9, sleep: 2, drag: 8, happy: 9, wave: 8, sip: 5, yawn: 5, pet: 7, 'sleep-pet': 4, 'sleep-peek': 4, munch: 8, mopey: 3, grumpy: 7, 'delivery-reach': 8, 'delivery-hold': 3, 'delivery-away': 8 };
+export const DEFAULT_FPS = {
+  idle: 8,
+  walk: 8,
+  sleep: 3,
+  drag: 8,
+  happy: 9,
+  wave: 8,
+  sip: 5,
+  yawn: 5,
+  pet: 7,
+  'sleep-pet': 3,
+  'sleep-peek': 4,
+  munch: 4,
+  mopey: 3,
+  grumpy: 7,
+  'delivery-reach': 12,
+  'delivery-hold': 3,
+  'delivery-away': 12
+};
 const OVERRIDE_FPS = 6;
 
 // Frames are square: the strip's height is the frame size.
@@ -61,7 +125,7 @@ export class SpritePlayer {
       if (!img) continue;
       const { count, frameWidth, frameHeight } = infoOf(img);
       this.strips[name] = {
-        img,
+        ...(frameWidth === CANVAS ? prepareStrip(img, name) : { img }),
         count,
         frameWidth,
         frameHeight,
@@ -126,7 +190,9 @@ export class SpritePlayer {
       fps = strip.fps;
     }
 
-    const idx = frameIndex(elapsed, fps, strip.count);
+    const oneShot = !this.override && (this.current === 'delivery-reach' || this.current === 'delivery-away');
+    const idx = oneShot && elapsed >= this.durationOf(this.current)
+      ? strip.count - 1 : frameIndex(elapsed, fps, strip.count);
     const scale = Math.max(1, Math.floor(h / strip.frameHeight));
     const dw = strip.frameWidth * scale;
     const dh = strip.frameHeight * scale;
@@ -139,7 +205,7 @@ export class SpritePlayer {
     }
     const dx = Math.floor((w - dw) / 2);
     ctx.drawImage(
-      strip.img,
+      this.facing === 'left' && strip.mirrored ? strip.mirrored : strip.img,
       idx * strip.frameWidth,
       0,
       strip.frameWidth,

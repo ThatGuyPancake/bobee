@@ -1,5 +1,45 @@
 import { describe, it, expect } from 'vitest';
 import { FRAME, stripInfo, frameIndex } from '../renderer/sprite.js';
+import { strengthenOutline, softenEyes } from '../renderer/outline.js';
+import { readFileSync } from 'node:fs';
+import { PNG } from 'pngjs';
+
+it('blends the edges of each dot eye and preserves the idle blink', () => {
+  const sheet = PNG.sync.read(readFileSync('assets/bobee/idle.png'));
+  strengthenOutline(sheet);
+  const before = Buffer.from(sheet.data);
+  softenEyes(sheet, 'idle');
+  for (const [x, y] of [[55, 27], [62, 24]]) {
+    const i = (sheet.width * y + x) * 4;
+    expect(sheet.data.readUInt32LE(i)).toBe(before.readUInt32LE(i));
+    for (const [j, weight] of [[i-4, .48], [i-sheet.width*4, .48], [i-sheet.width*4-4, .48 ** 2]]) {
+      expect(sheet.data[j]).toBe(Math.round(before[j] + (before[i] - before[j]) * weight));
+    }
+  }
+  for (let y = 0; y < sheet.height; y++) {
+    const start = (sheet.width * y + 22 * 96) * 4;
+    expect(sheet.data.subarray(start, start + 384).equals(before.subarray(start, start + 384))).toBe(true);
+  }
+});
+
+it('strengthens every Bobee pose without moving edges or recoloring ink and effects', async () => {
+  const { NAMES } = await import('../renderer/sprite.js');
+  for (const name of NAMES) {
+    const sheet = PNG.sync.read(readFileSync('assets/bobee/' + name + '.png'));
+    const before = Buffer.from(sheet.data);
+    strengthenOutline(sheet);
+    const changed = Array(sheet.width / sheet.height).fill(0);
+    for (let i = 0; i < before.length; i += 4) {
+      if (before.readUInt32LE(i) === sheet.data.readUInt32LE(i)) continue;
+      if (before[i+3] !== sheet.data[i+3] || before[i] < 100 || before[i] > 170 ||
+          before[i+1] >= before[i] || before[i+2] >= before[i+1]) {
+        throw new Error(name + ' changed a protected pixel at ' + i / 4);
+      }
+      changed[Math.floor((i / 4 % sheet.width) / sheet.height)]++;
+    }
+    expect(Math.min(...changed), name).toBeGreaterThan(100);
+  }
+});
 
 describe('stripInfo', () => {
   it('splits a strip into square frames', () => {

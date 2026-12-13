@@ -1,18 +1,17 @@
 import { parseMessages, createPicker } from './messages.js';
-import { SpritePlayer } from './sprite.js';
+import { SpritePlayer, PILLOW_POSES, pillowOffset } from './sprite.js';
 import { createBrain } from './brain.js';
-import { createBubble } from './bubble.js';
+import { createBubble, createSpeech } from './bubble.js';
 import { createMotion, toTransform } from './motion.js';
 import { createPetting, petMoment } from './petting.js';
 import { createTreatReaction } from './treats.js';
 import { visitReaction } from './rhythm.js';
 import { createMood, phaseOf } from './mood.js';
 import { createSnack } from './snack.js';
+import { CHECK_IN, createPlushVisits } from './plush.js';
 import { createBoard } from './board.js';
 import { outfitFor, createOutfitLayer } from './outfits.js';
 
-// strips with lettering (the sleep Zs), which must not be mirrored
-const NO_MIRROR = new Set(['sleep', 'yawn', 'sleep-peek', 'sleep-pet']);
 
 async function fetchText(url) {
   try {
@@ -41,6 +40,15 @@ async function main() {
   const now = () => (useDebug ? new Date(debugStart.getTime() + (performance.now() - debugAt)) : new Date());
 
   const savedState = await window.bobee.getState();
+  let welcomePending = config.newLook && !savedState.seenNewLook;
+  let welcomeUntil = 0;
+  let visitsEnabled = savedState.activeMinutes !== 0;
+  let quietHours = savedState.quietHours;
+  function welcoming() {
+    return !paused && !board?.active() && !plush.active() && visitsEnabled &&
+      !(quietHours && phaseOf(now()) === 'night') &&
+      (welcomePending || performance.now() < welcomeUntil);
+  }
   paused = savedState.paused;
   const mood = createMood(savedState, Date.now());
   let lastSavedMood = savedState.happiness;
@@ -55,7 +63,8 @@ async function main() {
     saveMood();
   }
 
-  const picker = createPicker(parseMessages(await fetchText('/messages.json')));
+  const messages = parseMessages(await fetchText('/messages.json'));
+  const picker = createPicker(messages);
   let fps = {};
   const spritesText = await fetchText('/assets/bobee/sprites.json');
   if (spritesText) {
@@ -89,7 +98,6 @@ async function main() {
     const entries = await Promise.all(Object.keys(props).map(async name => [name, await loadPropImage('/assets/props/' + name + '.png')]));
     if (entries.some(([, image]) => !image)) throw new Error('missing outfit image');
     outfitLayer = createOutfitLayer({ anchors, props, images: Object.fromEntries(entries) });
-    player.setOverlay((ctx, info) => outfitLayer.draw(ctx, info));
   } catch (error) {
     console.warn('[bobee] outfits unavailable:', error.message);
   }
@@ -110,11 +118,20 @@ async function main() {
   const bubble = createBubble(bubbleEl, { onResize: h => window.bobee.setHeight(board?.active() ? 230 : h) });
 
   const b0 = await window.bobee.getBounds();
-  let x = b0.x; // window x
+  let spriteOffset, pillowSide = null;
+  function positionSprite(offset) {
+    spriteOffset = offset;
+    wrap.style.left = (pillowSide ? pillowOffset(window.innerWidth, pillowSide) : offset.x) + 'px';
+    wrap.style.top = offset.y + 'px';
+  }
+  positionSprite(b0.spriteOffset || { x: 0, y: 0 });
+  window.bobee.onSpriteOffset(positionSprite);
+  let x = b0.x;
   let bounds = { minX: b0.minX, maxX: b0.maxX };
   const brain = createBrain({
     minX: b0.minX,
     maxX: b0.maxX,
+    roamInset: b0.roamInset,
     x: b0.x,
     happyMs: player.durationOf('happy', 2) || 750,
     waveMs: player.durationOf('wave', 2),
@@ -126,7 +143,13 @@ async function main() {
   brain.setPreferences(savedState);
   brain.setPaused(paused);
   wrap.classList.toggle('away', paused && !board?.active());
+  const { say, stopTalking } = createSpeech(bubble, messages.jokes,
+    () => brain.moment('wave', player.durationOf('wave', 2)));
+  const plush = createPlushVisits({ saved: savedState, say, save: patch => window.bobee.patchState(patch) });
   board = createBoard(document.getElementById('board'), id => window.bobee.drawingDone(id), {
+    revealMs: player.durationOf('delivery-reach') || undefined,
+    stowMs: player.durationOf('delivery-away') || undefined,
+    postcard: document.getElementById('postcard'),
     announce: text => bubble.showMessage({ text, persistent: true }),
     reduced: () => reducedQuery.matches,
     phaseChanged: phase => {
@@ -136,7 +159,12 @@ async function main() {
       canvas.setAttribute('aria-label', phase === 'waiting' ? 'Bobee has a delivery. Click to reveal it.' : 'Bobee');
     },
   });
+  player.setOverlay((ctx, info) => {
+    outfitLayer?.draw(ctx, info);
+    board.drawCard(ctx.canvas, info);
+  });
   window.bobee.onDrawing(drawing => {
+    welcomeUntil = 0;
     treats.cancel(); snack.cancel(); stopTalking();
     if (drawing && pressed) brain.pointerUp();
     pressed = false; moved = false; grab = null; lastMove = null;
@@ -157,24 +185,18 @@ async function main() {
   updatePhase();
   setInterval(updatePhase, 60 * 1000);
 
-  // Show a message's bubbles one after another (a joke's setup, then its
-  // punchline). A new message cancels the rest of the previous one.
-  const PART_GAP_MS = 3500;
-  let partTimers = [];
-  function say(parts) {
-    partTimers.forEach(clearTimeout);
-    partTimers = parts.map((text, i) =>
-      setTimeout(() => bubble.showMessage({ text }), i * PART_GAP_MS)
-    );
-  }
-
-  function stopTalking() {
-    partTimers.forEach(clearTimeout);
-    partTimers = [];
-    bubble.hide();
-  }
-
   const randomLine = () => picker.nextRandom({ sweetWeight: mood.level(Date.now()) === 'content' ? 1 : 2 });
+  function sayRandom(interrupt = false) {
+    const line = randomLine();
+    if (line.length === 1 && line[0] === CHECK_IN) {
+      if (pressed || syncing || snack.phase() || treats.active() || systemIdle >= 120 ||
+          (phaseOf(now()) === 'night' && ['home', 'sleep'].includes(lastState))) {
+        say(picker.next('facts'), { interrupt });
+        return;
+      }
+      plush.start(x, bounds, interrupt);
+    } else say(line, { interrupt });
+  }
   let visitToken = 0;
   let pendingGreeting = null;
   let skipFirstRandom = false;
@@ -193,7 +215,7 @@ async function main() {
     if (kind === 'click') say(picker.nextClick());
     else if (kind === 'random') {
       if (skipFirstRandom) skipFirstRandom = false;
-      else say(randomLine());
+      else sayRandom();
     }
     else if (kind === 'onfire') say(["you're on fire 🔥"]);
   }
@@ -209,6 +231,7 @@ async function main() {
     moment: () => { brain.moment('mopey', 3000); window.bobee.snackStart(); }, cancel: () => brain.endSnack(),
   });
   window.bobee.onJar(({ event, x: target }) => {
+    if (plush.active() || welcoming()) return;
     if (event === 'gone' || event === 'empty' || event === 'cancel-snack') snack.cancel();
     if (event === 'appear') snack.jar(Math.min(bounds.maxX, Math.max(bounds.minX, target)));
     if (paused || board.active()) return;
@@ -217,7 +240,7 @@ async function main() {
   });
   window.bobee.onTreatEaten(() => {
     snack.cancel();
-    if (paused || board.active()) return;
+    if (paused || board.active() || welcoming()) return;
     visitToken++; pendingGreeting = null; skipFirstRandom = false;
     treats.eat(performance.now());
   });
@@ -236,16 +259,31 @@ async function main() {
     brain.setX(x);
   }
 
-  window.bobee.onKeyPulse(() => { if (!board.active()) brain.keyPulse(); });
-  window.bobee.onIdle((s) => { systemIdle = s; brain.setSystemIdle(s); if (s >= 120) snack.cancel(); });
+  window.bobee.onKeyPulse(() => { if (!board.active() && !plush.active() && !welcoming()) brain.keyPulse(); });
+  window.bobee.onIdle((s) => {
+    systemIdle = s;
+    brain.setSystemIdle(s);
+    if (s >= 120) snack.cancel();
+    if (!paused && s < 60) plush.activity(now());
+  });
   window.bobee.onBounds(async (b) => {
+    if (plush.active()) {
+      plush.cancel();
+      if (!board.active()) stopTalking();
+    }
     bounds = { minX: b.minX, maxX: b.maxX };
-    brain.setBounds(b.minX, b.maxX);
+    brain.setBounds(b.minX, b.maxX, b.roamInset);
     await syncX();
   });
   window.bobee.onCommand(async (c) => {
     if (c === 'preferences') {
       const state = await window.bobee.getState();
+      visitsEnabled = state.activeMinutes !== 0;
+      quietHours = state.quietHours;
+      if (plush.active() && state.activeMinutes === 0) {
+        plush.cancel();
+        if (!board.active()) stopTalking();
+      }
       snack.cancel(); brain.setPreferences(state); return;
     }
     if (c === 'outfits-on' || c === 'outfits-off') {
@@ -256,6 +294,7 @@ async function main() {
         skipFirstRandom = false;
       }
     } else if (c === 'system-resume') {
+      plush.cancel();
       wrap.classList.toggle('away', paused && !board?.active());
       syncX().catch(console.error);
       treats.cancel();
@@ -276,6 +315,7 @@ async function main() {
       // Refresh daily fields now; visit-start also reads a fresh store snapshot.
       window.bobee.getState().catch((e) => console.error('[bobee] resume state', e));
     } else if (c === 'pause') {
+      plush.cancel();
       paused = true; snack.cancel();
       treats.cancel();
       visitToken++;
@@ -290,9 +330,9 @@ async function main() {
       wrap.classList.remove('away');
       brain.setPaused(false);
       if (lastState !== 'home') brain.setX(bounds.maxX);
-    } else if (c === 'say' && !paused && !board.active()) {
+    } else if (c === 'say' && !paused && !board.active() && !plush.active() && !welcoming()) {
       brain.summon(); // wakes him for a short visit if he's asleep
-      say(randomLine());
+      sayRandom(true);
     }
   });
 
@@ -312,7 +352,7 @@ async function main() {
 
   function opaqueAt(e) {
     if (board.active()) return true;
-    if (paused || wrap.classList.contains('home-away')) return false;
+    if (paused || plush.active() || wrap.classList.contains('home-away')) return false;
     if (bubble.visible() && bubbleEl.contains(e.target)) return true;
     // the wrapper, not the canvas: the canvas's own motion transform would
     // shift its box around as he squashes and tilts
@@ -326,7 +366,7 @@ async function main() {
       const isDrag = brain.pointerMove(e.screenX, e.screenY);
       if (isDrag && grab) {
         moved = true;
-        window.bobee.moveTo(e.screenX - grab.x, e.screenY - grab.y);
+        window.bobee.dragAtCursor(grab.x, grab.y);
         const t = performance.now();
         if (lastMove && t > lastMove.t) motion.dragVelocity((e.screenX - lastMove.x) / (t - lastMove.t));
         lastMove = { x: e.screenX, t };
@@ -356,10 +396,7 @@ async function main() {
     snack.cancel();
     pressed = true;
     brain.pointerDown(e.screenX, e.screenY);
-    const sx = e.screenX;
-    const sy = e.screenY;
-    const b = await window.bobee.getBounds();
-    if (pressed) grab = { x: sx - b.x, y: sy - b.y };
+    grab = { x: e.clientX - parseFloat(wrap.style.left), y: e.clientY - spriteOffset.y };
   });
 
   window.addEventListener('mouseup', async () => {
@@ -368,8 +405,35 @@ async function main() {
     grab = null;
     lastMove = null;
     const wasAsleep = lastState === 'home' || lastState === 'sleep';
-    const result = brain.pointerUp();
+    const welcomeClick = welcoming() && !moved;
+    const result = brain.pointerUp({ silent: welcomeClick });
     if (result === 'click' && !paused) addMood('click');
+    if (result === 'click' && welcomeClick) {
+      if (!welcomePending) return;
+      welcomePending = false;
+      welcomeUntil = performance.now() + 9000;
+      window.bobee.patchState({ seenNewLook: true });
+      brain.wakeHere();
+      motion.hop(performance.now());
+      say(['Hi! It’s still me, Bobee!\nHow do you like my new look?'], { interrupt: true });
+      if (!reducedQuery.matches) {
+        for (let i = 0; i < 12; i++) {
+          const star = document.createElement('span');
+          star.className = 'welcome-star';
+          wrap.append(star);
+          const angle = i * Math.PI / 6;
+          const dx = Math.cos(angle) * 44, dy = Math.sin(angle) * 40;
+          const at = scale => `translate(${dx * scale}px, ${dy * scale}px) scale(${scale})`;
+          const burst = star.animate([
+            { transform: at(.38), opacity: 0 },
+            { transform: at(.85), opacity: 1, offset: .32 },
+            { transform: at(1.05), opacity: 0 },
+          ], { duration: 1300, delay: (i % 3) * 120, iterations: 2 });
+          burst.onfinish = () => star.remove();
+        }
+      }
+      return;
+    }
     const wasMoved = moved;
     moved = false;
     if (result === 'drag' || wasMoved) {
@@ -388,13 +452,21 @@ async function main() {
   function frame(now) {
     const dt = Math.min(now - last, 100);
     last = now;
-    if (!board.active()) treats.tick(now);
-    snack.tick(dt, !paused && !board.active() && systemIdle < 120 && !['home', 'sleep', 'homing', 'dozing'].includes(lastState), x);
+    const welcome = welcoming() && !moved && !syncing;
+    if (!welcome && !board.active() && !plush.active()) treats.tick(now);
+    snack.tick(dt, !welcome && !paused && !board.active() && systemIdle < 120 && !['home', 'sleep', 'homing', 'dozing'].includes(lastState), x);
     const deliveryAnimation = board.phase() === 'revealing' ? 'delivery-reach' : board.phase() === 'stowing' ? 'delivery-away' : board.phase() === 'showing' ? 'delivery-hold' : 'wave';
-    const out = board.active() ? { state: 'presenting', animation: deliveryAnimation, facing: 'right', dx: 0, x, visible: true } : brain.tick(dt);
-    wrap.classList.toggle('home-away', !board.active() && !paused && !out.visible);
+    const out = board.active() ? { state: 'presenting', animation: deliveryAnimation, facing: 'right', dx: 0, x, visible: true }
+      : welcome ? { state: 'welcome', animation: welcomePending ? 'wave' : now < welcomeUntil - 6500 ? 'happy' : 'idle',
+          facing: x > (bounds.minX + bounds.maxX) / 2 ? 'left' : 'right', dx: 0, x, visible: true }
+      : plush.tick(dt, systemIdle < 60 && !document.hidden) ?? brain.tick(dt);
+    wrap.classList.toggle('welcome', welcome && welcomePending);
+    const visiting = out.state === 'visiting';
+    wrap.style.translate = out.offset ? out.offset + 'px 0' : '';
+    wrap.style.visibility = visiting && !out.visible ? 'hidden' : '';
+    wrap.classList.toggle('home-away', !visiting && !board.active() && !paused && !out.visible);
     wrap.classList.toggle('away', paused && !board.active());
-    if (!board.active() && (paused || !out.visible)) setThrough(true);
+    if (!board.active() && (paused || visiting || !out.visible)) setThrough(true);
     // The window follows Bobee; he always stays on screen.
     if (!pressed && !syncing) {
       const winX = Math.min(bounds.maxX, Math.max(bounds.minX, out.x));
@@ -420,8 +492,12 @@ async function main() {
     }
     if (snack.phase() === 'grumpy' && out.animation === 'walk') out.animation = 'grumpy';
     player.play(out.animation);
-    // the sleep Zs are lettering, so don't mirror him while he yawns and sleeps
-    player.setFacing(NO_MIRROR.has(out.animation) ? 'right' : out.facing);
+    const side = PILLOW_POSES.has(out.animation) ? out.facing : null;
+    if (side !== pillowSide) {
+      pillowSide = side;
+      positionSprite(spriteOffset);
+    }
+    player.setFacing(out.animation === 'yawn' ? (out.x > (bounds.minX + bounds.maxX) / 2 ? 'left' : 'right') : out.facing);
     lastState = out.state;
     if (out.bubble && !paused && !treats.active()) showBubble(out.bubble);
     updateOutfits();
@@ -430,11 +506,13 @@ async function main() {
     if (!lastVisibilityAt || now - lastVisibilityAt >= 1000) {
       const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
       const drawn = pixels.some((value, index) => index % 4 === 3 && value > 0);
-      window.bobee.reportVisible(drawn && (!paused || board.active()) && !document.hidden && !wrap.classList.contains('away') && !wrap.classList.contains('home-away'));
+      window.bobee.reportVisible(drawn && !visiting && (!paused || board.active()) && !document.hidden && !wrap.classList.contains('away') && !wrap.classList.contains('home-away'));
       lastVisibilityAt = now;
     }
-    const m = motion.update(now, { animation: out.animation, dx: out.dx, dragging: out.state === 'drag' });
-    const tf = toTransform(m);
+    // The full-size strips already include each step and breath.
+    const m = motion.update(now, { animation: out.animation, dx: out.dx, dragging: out.state === 'drag',
+      bakedMotion: player.strips[out.animation]?.frameWidth === 96 });
+    const tf = out.animation.startsWith('delivery-') ? 'none' : toTransform(m);
     if (tf !== lastTransform) {
       canvas.style.transform = tf;
       lastTransform = tf;

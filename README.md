@@ -1,10 +1,10 @@
 # Bobee
 
-A tiny pixel-art bear who lives on your Windows desktop. He naps in the bottom-right corner, wakes up now and then to wander along the bottom of your screen, cheers when you type, and says kind things. Made with love as a gift.
+A tiny pixel-art bear who lives on your Windows desktop. He naps in the nearest corner, wakes up now and then to wander along the bottom of your screen, cheers when you type, and says kind things. Made with love as a gift.
 
 ## What he does
 
-- **Home.** Most of the time Bobee is asleep in the bottom-right corner of the main screen, feet on the taskbar. He never blocks clicks: only his own pixels catch the mouse.
+- **Home.** Most of the time Bobee is asleep in the nearest corner of his current screen, feet on the taskbar. He never blocks clicks: only his own pixels catch the mouse.
 - **Visits.** About six times an hour he wakes up with a yawn, waves, wanders, sips his coffee and says something now and then. That adds up to about 10 minutes an hour. When the visit is over he walks back to the corner, yawns and goes back to sleep.
 - **Waking him.** Click him and he wakes up right where he is, stays up for a minute, then walks home and dozes off. Clicking him on his way home wakes him again. You can drag him anywhere; after a minute he walks back home.
 - **Mood.** Pets (+2), clicks (+1) and treats (+8) make him happier: more hops, sweeter lines, and little waves when overjoyed. He gently settles back with a three-hour half-life, never below his content resting mood.
@@ -36,28 +36,7 @@ Any animation missing from `assets/bobee/` falls back to the simple placeholder 
 
 ## How the art is made
 
-All of Bobee's animations are drawn in code from one picture, so they always match him exactly. No AI art tools are used.
-
-- `art/bobee-master.png` is the master: the original drawing of Bobee with his edges cleaned, in a 96x96 frame with his feet on the bottom row.
-- `node art/make-states.js` builds every strip in `assets/bobee/` from it. Each frame moves parts of the master by whole pixels (head, mug, feet) or redraws them in the master's own colours (eyes, mouths, paws, legs, steam, Zs, heart). Then `art/clean-edges.js` shaves the outer edge so he keeps one clean dark outline. Pass a file name as the second argument to also get a 4x preview on green: `node art/make-states.js assets/bobee preview.png`.
-- `node scripts/lint-sprites.js` checks every strip for stray pixels, soft edges and feet that drift off the ground row. The test suite runs it too.
-
-The animations:
-
-| Strip | Frames | What happens |
-| --- | --- | --- |
-| `idle` | 8 | steam rises from his mug, a blink |
-| `walk` | 8 | a waddle on two little legs, weight shifting from foot to foot |
-| `sleep` | 6 | eyes shut, a little snore, Zs drifting up |
-| `drag` | 4 | legs dangling and kicking, surprised face, a sweat drop |
-| `happy` | 6 | a little hop with ^ ^ eyes and a heart floating up |
-| `wave` | 6 | holds the mug in one paw and waves hello with the other (when he wakes for a visit, or from the tray's Say something) |
-| `sip` | 6 | lifts the mug and sips, eyes closed (now and then while idle) |
-| `yawn` | 6 | stretches tall with a big yawn (when he wakes up for a visit, and before he falls asleep) |
-| `pet` | 6 | eyes closed and blushing, leans into the stroke, hearts float up (when you pet him while he's awake) |
-| `sleep-pet` | 4 | smiles in his sleep with a little wiggle and one heart, without waking (when you pet him while he's asleep) |
-
-Breathing, squash and stretch, the walk bob, the hover wiggle and the drag tilt are added on top in code by `renderer/motion.js`, so the frames themselves keep his body still.
+The 17 approved strips in assets/bobee are the artwork used by the app. Keep their matching outfit anchors and frame rates with them. The legacy make-states.js generator can overwrite these strips, so use a separate output folder for experiments. Run node scripts/lint-sprites.js to check the artwork.
 
 ### Strip format
 
@@ -123,7 +102,7 @@ Bobee dresses for the local date automatically. The tray's **Outfits** checkbox 
 
 Outfits follow every animation and facing direction. Missing outfit assets leave Bobee running without outfits. In development, `BOBEE_DATE` can preview a date; packaged builds use the real local clock.
 
-Art is drawn in code: `node art/make-states.js` writes sprite strips and head anchors, then `node art/make-props.js --preview-props outfits.png` writes props and a preview. Run `node scripts/lint-sprites.js` to check all art.
+Run `node art/make-props.js --preview-props outfits.png` to rebuild the accessories and preview them on the current idle pose. The scarf has a reclining version, and the summer cap and Halloween mask have rear views for deliveries. Run `node scripts/lint-sprites.js` to check the art. The legacy `make-states.js` generator replaces the redesigned bear and anchors, so keep its output separate.
 
 ## Treat jar (1.4.4)
 

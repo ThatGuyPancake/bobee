@@ -16,7 +16,7 @@ contextBridge.exposeInMainWorld('bobee', {
   onDrawing: cb => listen('drawing', cb),
   reportVisible: (visible) => ipcRenderer.send('companion-visible', !!visible),
   moveBy: (dx, dy) => ipcRenderer.send('move-by', dx, dy),
-  moveTo: (x, y) => ipcRenderer.send('move-to', x, y),
+  dragAtCursor: (x, y) => ipcRenderer.send('drag-at-cursor', x, y),
   dropToFloor: () => ipcRenderer.send('drop-to-floor'),
   setHeight: (h) => ipcRenderer.send('set-height', h),
   setClickThrough: (on) => ipcRenderer.send('set-click-through', !!on),
@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('bobee', {
   onTreatEaten: (cb) => listen('treat-eaten', cb),
   onKeyPulse: (cb) => listen('key-pulse', () => cb()),
   onIdle: (cb) => listen('idle', (s) => cb(s)),
+  onSpriteOffset: (cb) => listen('sprite-offset', cb),
   onBounds: (cb) => listen('bounds', (b) => cb(b)),
   onCommand: (cb) => listen('command', (c) => cb(c)),
 });

@@ -22,6 +22,28 @@ const mk = (o = {}) =>
   createBrain({ random: () => 0.1, minX: 0, maxX: 1000, x: 500, visits: false, ...o });
 
 describe('brain', () => {
+  it('walks inward from either edge without stopping for typing, including after a monitor change', () => {
+    const b = mk({ x: 1000, roamInset: 106, random: () => 0.99 });
+    expect(b.tick(100).state).toBe('walk');
+    b.keyPulse();
+    expect(b.tick(100).state).toBe('walk');
+    expect(run(b, 6000).at(-1)).toMatchObject({ state: 'idle', x: 894 });
+    b.setBounds(-1600, -58, 160);
+    b.setX(-1600);
+    expect(run(b, 8000).at(-1)).toMatchObject({ state: 'idle', x: -1440 });
+  });
+
+  it('keeps random destinations inside the roaming area but lets him reach an edge snack', () => {
+    const b = mk({ roamInset: 106, random: () => 0 });
+    const positions = run(b, 60000).map(o => o.x);
+    expect(Math.min(...positions)).toBe(106);
+    expect(Math.max(...positions)).toBe(894);
+    b.walkTo(0);
+    expect(run(b, 30000).at(-1)).toMatchObject({ state: 'idle', x: 0 });
+    b.endSnack();
+    expect(b.tick(100).state).toBe('walk');
+  });
+
   it('starts idle and walks after <= 8s', () => {
     const b = mk();
     expect(b.tick(0).state).toBe('idle');

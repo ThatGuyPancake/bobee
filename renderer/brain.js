@@ -39,6 +39,7 @@ export function createBrain({
   random = Math.random,
   minX = 0,
   maxX = 0,
+  roamInset = 0,
   x = 0,
   happyMs = 750,
   // the moments last one or two plays of their strip; 0 turns a moment off
@@ -91,7 +92,14 @@ export function createBrain({
 
   const rand = (a, b) => a + random() * (b - a);
   const clamp = (v) => Math.min(hi, Math.max(lo, v));
+  // Only free roaming uses this narrower range. Keep the edges available for
+  // dragging, walking to a snack and putting the pillow against the screen.
+  const margin = () => Math.min(roamInset, (hi - lo) / 2);
+  const roamX = v => Math.max(lo + margin(), Math.min(hi - margin(), v));
   const atHome = () => Math.abs(px - hi) < 1e-9;
+  const bedX = () => preferences.restMode === 'sleep' && px - lo < hi - px ? lo : hi;
+  const pinnedLeft = () => preferences.restMode === 'sleep' && px === lo &&
+    (state === 'sleep' || state === 'dozing');
 
   function enterIdle() {
     state = 'idle';
@@ -136,8 +144,8 @@ export function createBrain({
       startDozing();
       return;
     }
-    if (preferences.restMode === 'sleep') { startDozing(); return; }
-    target = hi;
+    target = bedX();
+    if (target === px) { startDozing(); return; }
     facing = target > px ? 'right' : 'left';
     state = 'homing';
   }
@@ -159,12 +167,13 @@ export function createBrain({
   }
 
   function startWalk() {
-    if (hi - lo < 1) {
+    const left = roamX(lo), right = roamX(hi);
+    if (right - left < 1) {
       enterIdle();
       return;
     }
-    let t = clamp(lo + random() * (hi - lo));
-    if (Math.abs(t - px) < 1) t = px - lo > hi - px ? lo : hi;
+    let t = rand(left, right);
+    if (Math.abs(t - px) < 1) t = px - left > right - px ? left : right;
     if (Math.abs(t - px) < 1) {
       enterIdle();
       return;
@@ -184,7 +193,8 @@ export function createBrain({
 
   // how long the walk home and the yawn take from here
   function homeMs() {
-    return (Math.abs(hi - px) / WALK_SPEED) * 1000 + (atHome() ? 0 : WALK_EASE_SLACK_MS) + yawnMs;
+    const distance = Math.abs(bedX() - px);
+    return (distance / WALK_SPEED) * 1000 + (distance ? WALK_EASE_SLACK_MS : 0) + yawnMs;
   }
 
   function endVisit() {
@@ -341,6 +351,12 @@ export function createBrain({
           if (!screenIdle) enterIdle(); // without visits he wakes when you come back
         } else if (screenIdle) startDozing();
 
+        // Walk back in after waking up, a drop, or a display change.
+        if (!snacking && state === 'idle' && px !== roamX(px)) {
+          target = roamX(px);
+          facing = target > px ? 'right' : 'left';
+          state = 'walk';
+        }
         if (state !== 'walk' && state !== 'homing') moveState = null;
         if (state === 'idle' && snacking) {
           // Wait beside the jar until the main process consumes the treat.
@@ -377,8 +393,8 @@ export function createBrain({
             enterIdle();
           }
         } else if (state === 'walk' || state === 'homing') {
-          if (state === 'walk') target = clamp(target);
-          else target = hi;
+          if (state === 'walk') target = snacking ? clamp(target) : roamX(target);
+          else target = bedX();
           const dist = target - px;
           if (moveState !== state) {
             moveState = state;
@@ -417,7 +433,7 @@ export function createBrain({
       return {
         state,
         animation: animationFor(),
-        facing,
+        facing: ASLEEP.has(state) ? (px === hi ? 'left' : 'right') : facing,
         dx,
         x: px,
         visible: !(preferences.restMode === 'home' && state === 'home'),
@@ -430,6 +446,7 @@ export function createBrain({
       if (paused || snacking || state === 'drag') return;
       wake();
       if (QUIET.has(state)) return; // asleep or settling: typing doesn't wake him
+      if (px !== roamX(px)) return; // don't stop at the edge while walking in
       if (clock - lastPulseAt >= TYPING_END_MS) pulses = 0;
       lastPulseAt = clock;
       pulses++;
@@ -462,7 +479,7 @@ export function createBrain({
       return dragging;
     },
 
-    pointerUp() {
+    pointerUp({ silent = false } = {}) {
       if (!down) return null;
       const wasAsleep = downWasAsleep || ASLEEP.has(state);
       const wasDrag = dragging;
@@ -474,8 +491,12 @@ export function createBrain({
         if (paused && visits) bedAtHome();
         else if (paused) enterIdle();
         else if (visits && phase === 'night' && !onVisit) {
-          startDozing(); // back to sleep where he lands
-          bedIsHome = false; // px is stale until the app's setX after the drop
+          // The drop position arrives asynchronously, so choose the side on the next tick.
+          if (preferences.restMode === 'sleep') state = 'homing';
+          else {
+            startDozing();
+            bedIsHome = false;
+          }
         }
         else {
           enterIdle();
@@ -483,6 +504,7 @@ export function createBrain({
         }
         return 'drag';
       }
+      if (silent) return 'click';
       if (paused) {
         if (!visits) enterIdle();
         return 'click';
@@ -532,8 +554,7 @@ export function createBrain({
       const previousRest = preferences.restMode;
       preferences = { ...preferences, ...p };
       if (previousRest !== preferences.restMode && (ASLEEP.has(state) || SETTLING.has(state))) {
-        if (preferences.restMode === 'home') goHome();
-        else if (preferences.restMode === 'sleep') startDozing();
+        goHome();
       }
       if (preferences.activeMinutes !== old) {
         plan = makePlan(random, false, 1, preferences.activeMinutes).filter(v => v.start >= hourClock);
@@ -590,18 +611,20 @@ export function createBrain({
       else enterIdle();
     },
 
-    setBounds(a, b) {
+    setBounds(a, b, inset = roamInset) {
+      roamInset = inset;
+      const left = pinnedLeft();
       lo = a;
       hi = Math.max(a, b);
-      px = pinnedHome() ? hi : clamp(px); // home is always the corner
-      target = state === 'homing' ? hi : clamp(target);
+      px = pinnedHome() ? hi : left ? lo : clamp(px);
+      target = state === 'homing' ? bedX() : clamp(target);
       if (ASLEEP.has(state)) state = atHome() ? 'home' : 'sleep';
     },
 
     // Where the window really is (after a drop, or a resync). A bear settled
     // in the corner stays there; the window follows him.
     setX(v) {
-      px = pinnedHome() ? hi : clamp(v);
+      px = pinnedHome() ? hi : pinnedLeft() ? lo : clamp(v);
       if (ASLEEP.has(state)) state = atHome() ? 'home' : 'sleep';
     },
   };

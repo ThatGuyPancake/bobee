@@ -121,17 +121,6 @@ for (const [name, frames] of Object.entries(ANIMS)) {
   writePng(path.join(root, 'assets', 'placeholder', `${name}.png`), img);
 }
 
-// App icon: idle frame 1 scaled 4x (nearest neighbour).
-const frame = newImage(F, F);
-drawBear(frame, 0, ANIMS.idle[0]);
-const icon = newImage(F * 4, F * 4);
-for (let y = 0; y < icon.height; y++) {
-  for (let x = 0; x < icon.width; x++) {
-    const s = (F * (y >> 2) + (x >> 2)) << 2;
-    const d = (icon.width * y + x) << 2;
-    for (let k = 0; k < 4; k++) icon.data[d + k] = frame.data[s + k];
-  }
-}
-writePng(path.join(root, 'build', 'icon.png'), icon);
+require('../art/make-tray-icon');
 console.log('placeholders written');
 

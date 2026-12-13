@@ -1,6 +1,39 @@
-const SHOW_MS = 6000;
+const SHOW_MS = 9000;
 const FADE_MS = 300;
 const BASE = 200;
+
+// Start each interval when the line actually appears, even after a delayed timer.
+export function createSpeech(bubble, jokes, wave) {
+  let timer = null;
+  let tellingJoke = false;
+
+  function stopTalking() {
+    clearTimeout(timer);
+    tellingJoke = false;
+    bubble.hide();
+  }
+
+  function say(parts, { interrupt = false } = {}) {
+    if (!parts?.length || (tellingJoke && !interrupt)) return false;
+    clearTimeout(timer);
+    tellingJoke = jokes.includes(parts);
+    function show(i) {
+      const last = i === parts.length - 1;
+      const text = tellingJoke && last ? parts.join('\n\n') : parts[i];
+      const durationMs = tellingJoke ? (last ? 14000 : 12000) : SHOW_MS;
+      bubble.showMessage({ text, persistent: !last, durationMs });
+      if (!last) timer = setTimeout(() => show(i + 1), durationMs);
+      else if (tellingJoke) timer = setTimeout(() => { tellingJoke = false; }, durationMs);
+    }
+    if (tellingJoke) {
+      wave();
+      bubble.showMessage({ text: 'Hey, wanna hear a joke?', persistent: true });
+      timer = setTimeout(() => show(0), 5000);
+    } else show(0);
+    return true;
+  }
+  return { say, stopTalking };
+}
 
 export function createBubble(rootEl, { onResize = () => {} } = {}) {
   let isVisible = false;
@@ -21,7 +54,7 @@ export function createBubble(rootEl, { onResize = () => {} } = {}) {
   }
 
   return {
-    showMessage({ text, image, from, persistent = false } = {}) {
+    showMessage({ text, image, from, persistent = false, durationMs = SHOW_MS } = {}) {
       clearTimeout(hideTimer);
       clearTimeout(fadeTimer);
       fadeTimer = null;
@@ -49,7 +82,7 @@ export function createBubble(rootEl, { onResize = () => {} } = {}) {
       }
       // Next frame so the opacity transition runs.
       requestAnimationFrame(() => rootEl.classList.add('show'));
-      hideTimer = persistent ? null : setTimeout(hide, SHOW_MS);
+      hideTimer = persistent ? null : setTimeout(hide, durationMs);
     },
     visible() {
       return isVisible;

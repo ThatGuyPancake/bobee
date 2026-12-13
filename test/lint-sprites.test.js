@@ -112,8 +112,15 @@ it('keeps every outfit prop inside every anchored animation frame', async () => 
 it('Halloween mask covers the muzzle and summer sunglasses include a hat', async () => {
   const fs=await import('node:fs'); const {PNG}=await import('pngjs');
   const props=JSON.parse(fs.readFileSync('assets/props/props.json'));
-  const alphaAt=(name,x,y)=>{const p=PNG.sync.read(fs.readFileSync('assets/props/'+name+'.png')); const [px,py]=props[name].pivot; return p.data[((y-15+py)*96+x-48+px)*4+3];};
-  expect(alphaAt('pumpkin-hat',48,50)).toBe(255);
-  expect(alphaAt('pumpkin-hat',30,40)).toBe(255);
-  expect(alphaAt('sunglasses',48,20)).toBe(255);
+  const [ax,ay]=JSON.parse(fs.readFileSync('assets/bobee/anchors.json')).idle[0];
+  const alphaAt=(name,x,y)=>{const p=PNG.sync.read(fs.readFileSync('assets/props/'+name+'.png')); const [px,py]=props[name].pivot; return p.data[((y-ay+py)*96+x-ax+px)*4+3];};
+  expect(alphaAt('pumpkin-hat',66,30)).toBe(255);
+  expect(alphaAt('pumpkin-hat',40,24)).toBe(255);
+  expect(alphaAt('sunglasses',48,10)).toBe(255);
+  for (const [x,y] of [[55,27],[62,24]]) {
+    expect(alphaAt('sunglasses',x,y)).toBe(255);
+    for (const name of ['scarf','party-hat','bunny-ears','santa-hat','flower-crown','heart-clip']) {
+      expect(alphaAt(name,x,y),name).toBe(0);
+    }
+  }
 });

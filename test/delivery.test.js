@@ -6,6 +6,19 @@ async function setup(extra = {}) {
   const delivery = createDelivery({ done, announce, changed, random: () => 0, ...extra });
   return { delivery, done, announce, changed };
 }
+it('waits for the lift and put-away strips to finish', async () => {
+  const { delivery, done } = await setup({ revealMs: 2000, stowMs: 2000 });
+  delivery.show({ id: 'card' });
+  delivery.reveal();
+  vi.advanceTimersByTime(1999);
+  expect(delivery.phase()).toBe('revealing');
+  vi.advanceTimersByTime(1);
+  expect(delivery.dismiss()).toBe(true);
+  vi.advanceTimersByTime(1999);
+  expect(done).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(done).toHaveBeenCalledExactlyOnceWith('card');
+});
 it('announces and waits for Bobee to be clicked without consuming the drawing', async () => {
   const { delivery: d, done, announce } = await setup();
   d.show({ id: 'a' }); expect(d.phase()).toBe('waiting');

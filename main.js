@@ -42,6 +42,7 @@ if (!gotLock) app.quit();
 if (process.platform === 'win32') app.setAppUserModelId('com.bobee.companion');
 
 let win = null;
+let spriteOffset = { x: 0, y: 0 };
 let fx = 0; // float x, so sub-pixel dx accumulates
 let presence = 'active';
 let idleTimer = null;
@@ -76,21 +77,32 @@ function workArea() {
 }
 
 function range(wa, width) {
-  const minX = wa.x;
-  const maxX = Math.max(minX, wa.x + wa.width - width);
+  // The 96px drag sprite has 19px of transparent padding on either side.
+  const inset = (width - 96) / 2 + 19;
+  const minX = wa.x - inset;
+  const maxX = Math.max(minX, wa.x + wa.width - width + inset);
   return { minX, maxX };
 }
 
-function setBoundsClamped(x, y, width, height) {
-  const wa = workArea();
+function setBoundsClamped(x, y, width, height, wa = workArea()) {
   const { minX, maxX } = range(wa, width);
   // The window never leaves the screen: moving a window past the edge makes
   // Windows rescale it for a neighbouring monitor. Bobee walks off screen
   // by sliding out of the window instead (see app.js).
   fx = Math.min(maxX, Math.max(minX, x));
+  const windowX = Math.round(Math.max(wa.x, Math.min(fx, wa.x + wa.width - width)));
+  const windowY = Math.round(Math.max(wa.y, Math.min(y, wa.y + wa.height + SINK - height)));
+  // Keep the native window on this display and use its transparent margins
+  // for the last stretch of a drag. Bubbles stay inside the work area.
+  const offsetX = Math.round(fx) - windowX;
+  const offsetY = Math.round(Math.max(wa.y - (height - 96) - 7, Math.min(windowY, y))) - windowY;
+  if (offsetX !== spriteOffset.x || offsetY !== spriteOffset.y) {
+    spriteOffset = { x: offsetX, y: offsetY };
+    win.webContents.send('sprite-offset', spriteOffset);
+  }
   win.setBounds({
-    x: Math.round(fx),
-    y: Math.round(y),
+    x: windowX,
+    y: windowY,
     width,
     height,
   });
@@ -98,8 +110,10 @@ function setBoundsClamped(x, y, width, height) {
 
 function currentBounds() {
   const b = win.getBounds();
-  const { minX, maxX } = range(workArea(), b.width);
-  return { x: b.x, y: b.y, width: b.width, height: b.height, minX, maxX };
+  const area = workArea();
+  const { minX, maxX } = range(area, b.width);
+  return { x: fx, spriteOffset, y: b.y, width: b.width, height: b.height, minX, maxX,
+    roamInset: Math.ceil(area.width * 0.1) };
 }
 
 function sendBounds() {
@@ -174,10 +188,12 @@ function registerIpc() {
     const b = win.getBounds();
     setBoundsClamped(fx + dx, b.y + dy, b.width, b.height);
   });
-  ipcMain.on('move-to', (e, x, y) => {
-    if (!trusted(e) || !num(x, y)) return;
+  ipcMain.on('drag-at-cursor', (e, grabX, grabY) => {
+    if (!trusted(e) || !num(grabX, grabY)) return;
+    const cursor = screen.getCursorScreenPoint();
+    const area = screen.getDisplayNearestPoint(cursor).workArea;
     const b = win.getBounds();
-    setBoundsClamped(x, y, b.width, b.height);
+    setBoundsClamped(cursor.x - grabX, cursor.y - grabY, b.width, b.height, area);
   });
   ipcMain.on('drop-to-floor', (e) => {
     if (!trusted(e)) return;
@@ -186,6 +202,7 @@ function registerIpc() {
     store.patch({ displayId: homeDisplayId }); store.flush();
     tray?.setContextMenu(buildTrayMenu());
     dropToFloor();
+    sendBounds();
   });
   ipcMain.on('set-height', (e, h) => {
     if (!trusted(e) || !num(h)) return;
@@ -208,6 +225,7 @@ function registerIpc() {
   });
   // BOBEE_DATE (dev builds only) pretends the clock started at that date
   ipcMain.handle('get-config', (e) => ({
+    newLook: trusted(e) && app.isPackaged && app.getVersion() === '1.7.0',
     debugDate: trusted(e) && !app.isPackaged && process.env.BOBEE_DATE ? String(process.env.BOBEE_DATE) : null,
   }));
   ipcMain.handle('get-state', (e) => (trusted(e) && store ? store.get() : null));
@@ -215,6 +233,7 @@ function registerIpc() {
   ipcMain.on('patch-state', (e, p) => {
     if (!trusted(e) || !store) return;
     store.patch(p);
+    if (p?.seenNewLook === true) store.flush();
   });
 }
 
@@ -337,6 +356,8 @@ function initAutostart() {
 }
 
 function trayIcon() {
+  const head = nativeImage.createFromPath(path.join(__dirname, 'assets', 'tray.png'));
+  if (!head.isEmpty()) return head;
   const custom = path.join(__dirname, 'assets', 'bobee', 'idle.png');
   const file = fs.existsSync(custom) ? custom : path.join(__dirname, 'assets', 'placeholder', 'idle.png');
   const img = nativeImage.createFromPath(file);
@@ -418,7 +439,9 @@ if (gotLock) app.whenReady().then(() => {
       return new Response('Not found', { status: 404 });
     }
   });
-  store = createStore(path.join(app.getPath('userData'), 'bobee-state.json'));
+  const stateFile = path.join(app.getPath('userData'), 'bobee-state.json');
+  store = createStore(stateFile);
+  if (!fs.existsSync(stateFile)) store.patch({ seenNewLook: true });
   paused = store.get().paused;
   credentials = createCredentials(path.join(app.getPath('userData'), 'bobee-link-credentials'), safeStorage);
   linkConfig = credentials.load();
@@ -433,7 +456,7 @@ if (gotLock) app.whenReady().then(() => {
     getBobee: () => win && !win.isDestroyed() ? (() => {
       const b = win.getBounds();
       // Message bubbles enlarge the window above him; his 96px sprite remains centered at the bottom.
-      return { x: b.x + (b.width - 96) / 2, y: b.y + b.height - 96, width: 96, height: 96 };
+      return { x: fx + (b.width - 96) / 2, y: b.y + spriteOffset.y + b.height - 96, width: 96, height: 96 };
     })() : null,
     getState: () => store.get(), patchState: p => store.patch(p),
     send: (channel, payload) => { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); },

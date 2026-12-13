@@ -130,7 +130,7 @@ export function createMotion({ size = 96, reduced = false } = {}) {
     },
 
     // info: { animation, dx, dragging }
-    update(now, { animation = 'idle', dx = 0, dragging = false } = {}) {
+    update(now, { animation = 'idle', dx = 0, dragging = false, bakedMotion = false } = {}) {
       const dt = last === null ? 0 : Math.min(100, now - last);
       last = now;
       if (reduce) {
@@ -142,7 +142,7 @@ export function createMotion({ size = 96, reduced = false } = {}) {
       if (hopAt > landAt && now - hopAt >= HOP_MS) this.land(hopAt + HOP_MS, 0.12);
 
       let y = hopOffset(now - hopAt);
-      if (animation === 'walk') {
+      if (!bakedMotion && animation === 'walk') {
         walked += Math.abs(dx);
         y += bobOffset(walked);
       } else {
@@ -151,7 +151,7 @@ export function createMotion({ size = 96, reduced = false } = {}) {
 
       let { sx, sy } = squashAt(now - landAt, landStrength);
       const settled = sx === 1 && sy === 1 && y === 0;
-      if (settled && !dragging && (animation === 'idle' || animation === 'sleep')) {
+      if (!bakedMotion && settled && !dragging && (animation === 'idle' || animation === 'sleep')) {
         sy = breathScale(now, animation === 'sleep' ? 0.025 : 0.015);
       }
 
